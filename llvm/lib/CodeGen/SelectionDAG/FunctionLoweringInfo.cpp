@@ -137,8 +137,15 @@ static void findGoRetValueProjections(FunctionLoweringInfo &FuncInfo) {
       FuncInfo.MF->getTarget().getTargetTriple().isOSBinFormatGoObj() &&
       goabi::isGoCallingConv(FuncInfo.Fn->getCallingConv());
 
-  for (const auto &[AI, FI] : FuncInfo.StaticAllocaMap) {
-    (void)FI;
+  // CreateRegs assigns virtual register numbers in traversal order. The
+  // pointer-keyed StaticAllocaMap is not deterministic across processes.
+  // Static allocas are always in the entry block.
+  if (FuncInfo.StaticAllocaMap.empty())
+    return;
+  for (const Instruction &I : FuncInfo.Fn->getEntryBlock()) {
+    const auto *AI = dyn_cast<AllocaInst>(&I);
+    if (!AI || !FuncInfo.StaticAllocaMap.count(AI))
+      continue;
     const CallBase *DefiningCall = nullptr;
     Type *GoRetType = nullptr;
     unsigned NumGoRetUses = 0;
