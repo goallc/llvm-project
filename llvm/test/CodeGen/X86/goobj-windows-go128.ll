@@ -1,0 +1,27 @@
+; RUN: llc -verify-machineinstrs %s -o - | FileCheck %s
+; RUN: llc -verify-machineinstrs -filetype=obj %s -o %t.o
+; RUN: %python %S/../../MC/GoObj/Inputs/dump-goobj.py %t.o | FileCheck %s --check-prefix=OBJ
+
+target triple = "x86_64-pc-windows-goobj"
+declare goabi0 void @"asmcallee<ABI0>"()
+
+; CHECK-LABEL: restore_g:
+; CHECK: movl _tls_index(%rip), %r14d
+; CHECK-NEXT: movq %gs:88, %r12
+; CHECK-NEXT: movq (%r12,%r14,8), %r14
+; CHECK-NEXT: movq runtime.tls_g(%rip), %r12
+; CHECK-NEXT: movq (%r14,%r12), %r14
+define goabiinternal void @restore_g() "frame-pointer"="all" "go-nosplit" {
+  call goabi0 void @"asmcallee<ABI0>"()
+  ret void
+}
+
+; OBJ-DAG: type=seh_unwind target=go:sehpdata.restore_g data=00000000{{([0-9a-f]{8})}}00000000
+; OBJ-DAG: off=8 size=4 type=101 add=0 target=go:sehuw.
+
+!goobj.config = !{!0}
+!0 = !{!"", !"p", !"0", !"0", !"0123456789abcdef"}
+!1 = !{}
+!llvm.module.flags = !{!2}
+!2 = !{i32 1, !"goobj.abi", !3}
+!3 = !{!"goallc.goobj.go1.28", !"windows", !"amd64", !"go1.28rc1", !"GOAMD64", !"v1", !"0", !1}

@@ -87,7 +87,7 @@ Error codegen::configureGoObjFromModule(const Module &M) {
   if (Error E = readGoObjConfigStrings(*Named->getOperand(0), 5,
                                        "!goobj.config", PackageFields))
     return E;
-  if (ABIFields[0] != "goallc.goobj")
+  if (ABIFields[0] != "goallc.goobj" && ABIFields[0] != "goallc.goobj.go1.28")
     return createStringError(inconvertibleErrorCode(),
                              "unsupported goobj.abi schema %s",
                              ABIFields[0].c_str());
@@ -112,6 +112,7 @@ Error codegen::configureGoObjFromModule(const Module &M) {
                              "!goobj.config requires a GoObj target triple");
 
   GoObjConfig Config;
+  Config.Go128ABI = ABIFields[0] == "goallc.goobj.go1.28";
   const auto *Experiments = dyn_cast_or_null<MDNode>(ABI->getOperand(7));
   if (!Experiments)
     return createStringError(inconvertibleErrorCode(),

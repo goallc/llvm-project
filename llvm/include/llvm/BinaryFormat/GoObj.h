@@ -305,6 +305,7 @@ enum RelocType : uint16_t {
   R_ADDRCUOFF = 98,
 
   // A zero-width ordering edge between package initialization records.
+  R_PEIMAGEOFF = 101,
   R_INITORDER = 102,
 
   // DWARF5 .debug_addr indexes encoded as fixed-width ULEB128 placeholders.

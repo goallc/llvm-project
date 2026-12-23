@@ -2081,6 +2081,8 @@ uint64_t GoObjObjectWriter::writeObject() {
   };
   std::vector<PendingFuncInfoPatch> PendingFuncInfoPatches;
   DenseMap<const MCSymbol *, uint32_t> DwarfAbstractSymbols;
+  // Go 1.28 inserted DW_ABRV_LINKER_TRAMPOLINE before DW_ABRV_PUTVAR_START.
+  const unsigned PutVarStart = Config.Go128ABI ? 34 : 33;
   unsigned DwarfVersion = Asm->getContext().getGoObjDwarfVersion();
   if (DwarfVersion != 0 && DwarfVersion != 4 && DwarfVersion != 5)
     report_fatal_error("unsupported GoObj DWARF version");
@@ -2184,11 +2186,11 @@ uint64_t GoObjObjectWriter::writeObject() {
         if (StringRef(Var.Name).starts_with("~") || Var.Name == "_")
           continue;
         if (Var.ArgNo != 0) {
-          appendUvarint(Carrier.Data, 34); // Abstract formal parameter.
+          appendUvarint(Carrier.Data, PutVarStart + 1); // Abstract formal parameter.
           appendCString(Carrier.Data, Var.Name);
           Carrier.Data.push_back(Var.IsReturn ? 1 : 0);
         } else {
-          appendUvarint(Carrier.Data, 33); // Abstract local variable.
+          appendUvarint(Carrier.Data, PutVarStart); // Abstract local variable.
           appendCString(Carrier.Data, Var.Name);
           appendUvarint(Carrier.Data, Var.DeclLine);
         }
@@ -2720,7 +2722,8 @@ uint64_t GoObjObjectWriter::writeObject() {
           // block1 (empty for unavailable variables).
           bool HasLocation = LocationOffsets[VarIndex].has_value();
           appendUvarint(InfoCarrier.Data,
-                        (Var.ArgNo != 0 ? 46 : 40) - unsigned(HasLocation));
+                        PutVarStart + (Var.ArgNo != 0 ? 13 : 7) -
+                            unsigned(HasLocation));
           appendCString(InfoCarrier.Data, Var.Name);
           if (Var.ArgNo != 0)
             InfoCarrier.Data.push_back(Var.IsReturn ? 1 : 0);
@@ -2999,6 +3002,19 @@ uint64_t GoObjObjectWriter::writeObject() {
         // packages.
         Symbols[UnwindSym].Name =
             "go:sehuw." + toHex(StringRef(Data, sizeof(Data)));
+        if (Config.Go128ABI) {
+          // Go 1.28 attaches function-relative .pdata, with an image-relative
+          // relocation to the shared .xdata record.
+          GoObjDwarfCarrierData PData;
+          appendUint32LE(PData.Data, 0);
+          appendUint32LE(PData.Data, checkedUint32(CodeSize, "SEH range end"));
+          appendDwarfRelocation(PData.Data, PData.Relocations, 4,
+                                GoObj::R_PEIMAGEOFF, 0, UnwindSym);
+          UnwindSym = addDwarfCarrierSymbol(
+              Symbols, "go:sehpdata." + Symbols[I].Name,
+              GoObj::SSEHUNWINDINFO, GoObj::SymFlagLocal, std::move(PData));
+          Symbols[UnwindSym].Align = 4;
+        }
         Symbols[I].Auxiliaries.push_back({GoObj::AuxSehUnwindInfo, UnwindSym});
       }
 

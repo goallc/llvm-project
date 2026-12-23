@@ -149,6 +149,7 @@ jobs:
             "$build/test/CodeGen/X86/goobj-filetype.ll"
             "$build/test/CodeGen/X86/goobj-pcsp-cfg.ll"
             "$build/test/CodeGen/X86/goobj-windows.ll"
+            "$build/test/CodeGen/X86/goobj-windows-go128.ll"
             "$build/test/CodeGen/X86/goobj-import-references.ll"
             "$build/test/CodeGen/X86/goobj-jump-table-boundaries.ll"
             "$build/test/CodeGen/X86/goobj-retpoline.ll"

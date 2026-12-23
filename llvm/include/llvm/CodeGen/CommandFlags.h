@@ -52,6 +52,7 @@ struct GoObjConfig {
   bool IsMain = false;
   bool IsShared = false;
   bool IsStd = false;
+  bool Go128ABI = false;
 };
 
 LLVM_ABI Error configureGoObjFromModule(const Module &M);
