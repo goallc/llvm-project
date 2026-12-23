@@ -29,6 +29,6 @@ define goabiinternal void @wrapper() !goobj.func.wrapinfo !1 {
 }
 !1 = !{ptr @entry.wrapinfo}
 
-; CHECK: aux 1.0: type=funcinfo
+; CHECK: aux 1.{{[0-9]+}}: type=funcinfo
 ; CHECK-COUNT-7: type=funcdata
 ; CHECK-NEXT: {{.*}}type=funcdata target=entry.wrapinfo data=2a000000

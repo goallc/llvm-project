@@ -3788,6 +3788,11 @@ void AsmPrinter::SetupMachineFunction(MachineFunction &MF) {
     if (std::optional<std::pair<uint8_t, uint8_t>> Info =
             getGoObjFunctionInfo(F))
       OutContext.setGoObjFunctionInfo(CurrentFnSym, Info->first, Info->second);
+    if (F.hasFnAttribute("go-cgo-unsafe-args")) {
+      if (!goabi::isGoABI0CallingConv(F.getCallingConv()))
+        report_fatal_error("Go cgo argument frames require ABI0");
+      OutContext.markGoObjCgoFrame(CurrentFnSym);
+    }
     if (const MDNode *MD = F.getMetadata("goobj.func.wrapinfo")) {
       auto *Data = MD->getNumOperands() == 1
                        ? mdconst::dyn_extract_or_null<GlobalVariable>(

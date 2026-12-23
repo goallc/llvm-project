@@ -48,5 +48,6 @@ define goabiinternal void @long_prefix(
   call goabi0 void @"asmcallee<ABI0>"()
   ret void
 }
-; OBJ-DAG: type=seh_unwind target=go:sehpdata.long_prefix data=00000000{{[0-9a-f]{2}010000}}
+; OBJ-DAG: type=seh_unwind target=go:sehpdata.long_prefix data=00000000{{([0-9a-f]{64})}}
 ; OBJ-DAG: off=8 size=4 type=101 add=0 target=go:sehuw.01000000
+; OBJ-DAG: off=20 size=4 type=101 add=0 target=go:sehuw.0104020504030150

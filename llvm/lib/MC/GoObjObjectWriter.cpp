@@ -1050,6 +1050,13 @@ makeStatepointStackMaps(const MCAssembler &Asm, const GoObjSymbol &Function,
       report_fatal_error(
           "GoObj statepoint pointer size changes within a function");
     GoObjStackMapPair Pair = BuildPair(Entry);
+    // cgo passes the address of the entire ABI0 argument block. Individual
+    // SSA values may be dead or live in separate spills, but a stack copy
+    // must also relocate every incoming pointer in the original block.
+    // The entry map describes inputs only, never uninitialized results.
+    if (Asm.getContext().hasGoObjCgoFrame(Function.Symbol))
+      for (unsigned I = 0; I != Pair.Args.size(); ++I)
+        Pair.Args[I] |= Pairs.front().Args[I];
     auto It = llvm::find(Pairs, Pair);
     uint32_t MapIndex;
     if (It == Pairs.end()) {

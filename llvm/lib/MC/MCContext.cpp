@@ -180,6 +180,7 @@ void MCContext::reset() {
   GoObjFunctionInfos.clear();
   GoObjFunctionArgInfos.clear();
   GoObjFunctionWrapInfos.clear();
+  GoObjCgoFrames.clear();
   GoObjFunctionArgLiveInfos.clear();
   GoObjSymbolContentHashes.clear();
   GoObjContentAddressableSymbols.clear();
