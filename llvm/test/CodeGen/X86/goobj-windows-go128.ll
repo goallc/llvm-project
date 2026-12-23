@@ -19,6 +19,16 @@ define goabiinternal void @restore_g() "frame-pointer"="all" "go-nosplit" {
 ; OBJ-DAG: type=seh_unwind target=go:sehpdata.restore_g data=00000000{{([0-9a-f]{8})}}00000000
 ; OBJ-DAG: off=8 size=4 type=101 add=0 target=go:sehuw.
 
+; A stack-split function also needs a leaf unwind record for the
+; zero-depth range after the epilogue.
+define goabiinternal void @split_frame() "frame-pointer"="all" {
+  call goabi0 void @"asmcallee<ABI0>"()
+  ret void
+}
+
+; OBJ-DAG: type=seh_unwind target=go:sehpdata.split_frame data=00000000{{([0-9a-f]{40})}}
+; OBJ-DAG: off=20 size=4 type=101 add=0 target=go:sehuw.01000000
+
 !goobj.config = !{!0}
 !0 = !{!"", !"p", !"0", !"0", !"0123456789abcdef"}
 !1 = !{}

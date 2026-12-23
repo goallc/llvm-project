@@ -3028,10 +3028,45 @@ uint64_t GoObjObjectWriter::writeObject() {
           // Go 1.28 attaches function-relative .pdata, with an image-relative
           // relocation to the shared .xdata record.
           GoObjDwarfCarrierData PData;
-          appendUint32LE(PData.Data, 0);
-          appendUint32LE(PData.Data, checkedUint32(CodeSize, "SEH range end"));
-          appendDwarfRelocation(PData.Data, PData.Relocations, 4,
-                                GoObj::R_PEIMAGEOFF, 0, UnwindSym);
+          // The morestack slow path may be placed after the epilogue.
+          // At entry stack depth RBP still belongs to the caller. Use the
+          // final CFG-derived PCSP transitions, including cold blocks laid
+          // out between framed blocks, rather than guessing from call names.
+          auto AddInfo = [&](StringRef Bytes) {
+            uint32_t Index = getOrAddHashedAuxCarrierSymbol(
+                Symbols, AuxCarrierIndexes, 'S', Bytes);
+            Symbols[Index].Type = GoObj::SSEHUNWINDINFO;
+            Symbols[Index].Align = 4;
+            Symbols[Index].Name = "go:sehuw." + toHex(Bytes);
+            return Index;
+          };
+          uint32_t Begin = 0;
+          bool Framed = true;
+          auto EndRange = [&](uint32_t End) {
+            uint32_t Info = UnwindSym;
+            if (!Framed) {
+              const char Leaf[] = {1, 0, 0, 0};
+              Info = AddInfo(StringRef(Leaf, sizeof(Leaf)));
+            } else if (Begin) {
+              // A resumed framed range has no prologue of its own. Both
+              // frame operations are already effective at its first byte.
+              const char Body[] = {1, 0, 2, 5, 0, 3, 0, 0x50, 0, 0, 0, 0};
+              Info = AddInfo(StringRef(Body, sizeof(Body)));
+            }
+            appendUint32LE(PData.Data, Begin);
+            appendUint32LE(PData.Data, End);
+            appendDwarfRelocation(PData.Data, PData.Relocations, 4,
+                                  GoObj::R_PEIMAGEOFF, 0, Info);
+            Begin = End;
+          };
+          for (const GoObjPCTabEntry &Entry : PCSPEntries) {
+            if (Entry.PC < SetEnd || Entry.PC >= CodeSize ||
+                (Entry.Value != 0) == Framed)
+              continue;
+            EndRange(checkedUint32(Entry.PC, "SEH range boundary"));
+            Framed = Entry.Value != 0;
+          }
+          EndRange(checkedUint32(CodeSize, "SEH range end"));
           UnwindSym = addDwarfCarrierSymbol(
               Symbols, "go:sehpdata." + Symbols[I].Name,
               GoObj::SSEHUNWINDINFO, GoObj::SymFlagLocal, std::move(PData));
