@@ -4,6 +4,7 @@
 
 target triple = "x86_64-pc-windows-goobj"
 declare goabi0 void @"asmcallee<ABI0>"()
+declare goabi0 void @"runtime.morestack_noctxt<builtin.249><ABI0>"()
 
 ; CHECK-LABEL: restore_g:
 ; CHECK: movl _tls_index(%rip), %r14d
