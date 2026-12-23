@@ -330,9 +330,23 @@ class GoObjDebugHandler final : public DebugHandlerBase {
     // DebugHandlerBase. Inlined scopes have their own GoObj inline carriers.
     std::function<void(LexicalScope *, unsigned)> Visit =
         [&](LexicalScope *Parent, unsigned ParentIndex) {
-          for (LexicalScope *Child : Parent->getChildren()) {
-            if (Child->getInlinedAt() || Child->isAbstractScope())
-              continue;
+          // Machine block placement can reverse switch cases. Emit sibling
+          // scopes in source order while retaining each scope's actual ranges.
+          SmallVector<LexicalScope *, 4> Children;
+          for (LexicalScope *Child : Parent->getChildren())
+            if (!Child->getInlinedAt() && !Child->isAbstractScope())
+              Children.push_back(Child);
+          auto Position = [](LexicalScope *Scope) {
+            const auto *Block = dyn_cast<DILexicalBlock>(
+                Scope->getScopeNode()->getNonLexicalBlockFileScope());
+            return std::pair<unsigned, unsigned>{
+                Block ? Block->getLine() : 0, Block ? Block->getColumn() : 0};
+          };
+          std::stable_sort(Children.begin(), Children.end(),
+                           [&](LexicalScope *L, LexicalScope *R) {
+                             return Position(L) < Position(R);
+                           });
+          for (LexicalScope *Child : Children) {
             unsigned Index = Scopes.size();
             Indexes[Child->getScopeNode()] = Index;
             MCContext::GoObjDebugScope Scope;
