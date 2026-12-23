@@ -97,7 +97,7 @@ static std::string computeAArch64DataLayout(const Triple &TT) {
   // they are carried in 128-bit vector registers. Describe that ABI alignment
   // explicitly so aggregate layout and argument homes agree with cmd/compile.
   std::string VectorAlign =
-      TT.isOSBinFormatGoObj() ? "-v128:64:64" : "";
+      TT.isOSBinFormatGoObj() ? "-v128:64:64-v256:64:64" : "";
   return Endian + "-m:e" + Ptr32 +
          "-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128"
          + VectorAlign + "-n32:64-S128-Fn32";
