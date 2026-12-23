@@ -2081,6 +2081,11 @@ uint64_t GoObjObjectWriter::writeObject() {
   };
   std::vector<PendingFuncInfoPatch> PendingFuncInfoPatches;
   DenseMap<const MCSymbol *, uint32_t> DwarfAbstractSymbols;
+  struct AbstractVariable {
+    uint32_t Offset;
+    bool IsParameter;
+  };
+  DenseMap<uint32_t, SmallVector<AbstractVariable, 4>> AbstractVariables;
   // Go 1.28 inserted DW_ABRV_LINKER_TRAMPOLINE before DW_ABRV_PUTVAR_START.
   const unsigned PutVarStart = Config.Go128ABI ? 34 : 33;
   unsigned DwarfVersion = Asm->getContext().getGoObjDwarfVersion();
@@ -2185,6 +2190,10 @@ uint64_t GoObjObjectWriter::writeObject() {
         // parameters are not declarations in the source inline function.
         if (StringRef(Var.Name).starts_with("~") || Var.Name == "_")
           continue;
+        if (Config.Go128ABI)
+          AbstractVariables[CarrierIndex].push_back(
+              {checkedUint32(Carrier.Data.size(), "abstract variable offset"),
+               Var.ArgNo != 0});
         if (Var.ArgNo != 0) {
           appendUvarint(Carrier.Data, PutVarStart + 1); // Abstract formal parameter.
           appendCString(Carrier.Data, Var.Name);
@@ -2798,6 +2807,19 @@ uint64_t GoObjObjectWriter::writeObject() {
             appendUvarint(
                 InfoCarrier.Data,
                 static_cast<uint32_t>(LineInfo.InlineTree[Node].Line));
+          // Optimized-away declarations still belong to each concrete
+          // instance. An empty location block denotes an unavailable value.
+          auto Vars = AbstractVariables.find(AbstractSymbols[Node]);
+          if (Vars != AbstractVariables.end()) {
+            for (const AbstractVariable &Var : Vars->second) {
+              appendUvarint(InfoCarrier.Data,
+                            PutVarStart + (Var.IsParameter ? 9 : 3));
+              appendDwarfRelocation(InfoCarrier.Data, InfoCarrier.Relocations,
+                                    4, GoObj::R_DWARFSECREF, Var.Offset,
+                                    AbstractSymbols[Node]);
+              InfoCarrier.Data.push_back(0);
+            }
+          }
           for (uint32_t Child = 0,
                         End = checkedUint32(LineInfo.InlineTree.size(),
                                             "GoObj inline tree size");
