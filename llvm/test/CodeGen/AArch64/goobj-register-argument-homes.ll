@@ -50,3 +50,19 @@ entry:
 ; CHECK: STRXui $x0, $sp, 4095
 ; CHECK: BL &"runtime.morestack_noctxt<ABI0>"
 ; CHECK: $x0 = LDRXui $sp, 4095
+
+define goabiinternal void @split_vector_home(
+    ptr byval(i64) align 8 %stackarg.home, <32 x i8> %v)
+    "frame-pointer"="non-leaf" {
+entry:
+  call goabiinternal void @"runtime.GC"()
+  ret void
+}
+
+; CHECK-LABEL: name: split_vector_home
+; CHECK: offset: 16, size: 32
+; CHECK: STRQui $q0, $sp, 1
+; CHECK-NEXT: STRQui $q1, $sp, 2
+; CHECK: BL &"runtime.morestack_noctxt<ABI0>"
+; CHECK: $q0 = LDRQui $sp, 1
+; CHECK-NEXT: $q1 = LDRQui $sp, 2

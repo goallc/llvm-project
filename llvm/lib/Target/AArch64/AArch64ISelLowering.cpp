@@ -9315,6 +9315,10 @@ static AArch64GoFormalArgInfo prepareAArch64GoFormalArguments(
       // its Go ABI home retains the original piece's size and offset.
       unsigned Size = static_cast<unsigned>(
           std::max<uint64_t>(1, In.ArgVT.getStoreSize().getKnownMinValue()));
+      // A fixed vector wider than a Q register is split by legalization.
+      // ArgVT describes the whole vector, VT describes this register.
+      if (In.ArgVT.isFixedLengthVector())
+        Size = In.VT.getStoreSize().getFixedValue();
       Home.addRegisterPiece(PReg, In.PartOffset, Size,
                             isAArch64GoFloatPiece(In.OrigTy));
     }
