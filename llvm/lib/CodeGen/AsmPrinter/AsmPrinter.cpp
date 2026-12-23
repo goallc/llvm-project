@@ -3788,6 +3788,15 @@ void AsmPrinter::SetupMachineFunction(MachineFunction &MF) {
     if (std::optional<std::pair<uint8_t, uint8_t>> Info =
             getGoObjFunctionInfo(F))
       OutContext.setGoObjFunctionInfo(CurrentFnSym, Info->first, Info->second);
+    if (const MDNode *MD = F.getMetadata("goobj.func.wrapinfo")) {
+      auto *Data = MD->getNumOperands() == 1
+                       ? mdconst::dyn_extract_or_null<GlobalVariable>(
+                             MD->getOperand(0))
+                       : nullptr;
+      if (!Data || Data->isDeclaration())
+        report_fatal_error("expected defined GoObj wrapper data");
+      OutContext.setGoObjFunctionWrapInfo(CurrentFnSym, getSymbol(Data));
+    }
     if (std::optional<goabi::GoObjArgInfo> ArgInfo =
             goabi::getGoObjArgInfo(F)) {
       OutContext.setGoObjFunctionArgInfo(CurrentFnSym,

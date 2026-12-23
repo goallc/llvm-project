@@ -36,3 +36,17 @@ define goabiinternal void @split_frame() "frame-pointer"="all" {
 !llvm.module.flags = !{!2}
 !2 = !{i32 1, !"goobj.abi", !3}
 !3 = !{!"goallc.goobj.go1.28", !"windows", !"amd64", !"go1.28rc1", !"GOAMD64", !"v1", !"0", !1}
+
+; The hook saves and restores all 24 incoming register arguments before
+; the frame pointer is pushed. Its prefix needs a separate unwind range.
+declare goabiinternal void @hook()
+define goabiinternal void @long_prefix(
+    i64, i64, i64, i64, i64, i64, i64, i64, i64,
+    double, double, double, double, double, double, double, double,
+    double, double, double, double, double, double, double)
+    "frame-pointer"="all" "go-maymorestack"="hook" {
+  call goabi0 void @"asmcallee<ABI0>"()
+  ret void
+}
+; OBJ-DAG: type=seh_unwind target=go:sehpdata.long_prefix data=00000000{{[0-9a-f]{2}010000}}
+; OBJ-DAG: off=8 size=4 type=101 add=0 target=go:sehuw.01000000

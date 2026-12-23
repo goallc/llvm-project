@@ -179,6 +179,7 @@ void MCContext::reset() {
   GoObjSymbolFlags.clear();
   GoObjFunctionInfos.clear();
   GoObjFunctionArgInfos.clear();
+  GoObjFunctionWrapInfos.clear();
   GoObjFunctionArgLiveInfos.clear();
   GoObjSymbolContentHashes.clear();
   GoObjContentAddressableSymbols.clear();

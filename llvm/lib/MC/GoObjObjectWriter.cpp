@@ -2985,32 +2985,39 @@ uint64_t GoObjObjectWriter::writeObject() {
 
       if (const auto *Frame =
               Asm->getContext().getGoObjSEHFrame(Symbols[I].Symbol)) {
-        auto GetOffset = [&](const MCSymbol *Label) -> uint8_t {
+        auto GetOffset = [&](const MCSymbol *Label) -> uint64_t {
           if (!Label->isInSection() ||
               &Label->getSection() != Symbols[I].Section)
             report_fatal_error(
                 "GoObj SEH label is outside its function section");
           uint64_t Offset = Asm->getSymbolOffset(*Label);
           if (Offset < Symbols[I].SectionBegin ||
-              Offset > Symbols[I].SectionEnd ||
-              Offset - Symbols[I].SectionBegin > UINT8_MAX)
-            report_fatal_error("GoObj SEH prologue exceeds the 255-byte limit");
+              Offset > Symbols[I].SectionEnd)
+            report_fatal_error("GoObj SEH label outside function");
           return Offset - Symbols[I].SectionBegin;
         };
-        uint8_t PushEnd = GetOffset(Frame->PushFramePointerEnd);
-        uint8_t SetEnd = GetOffset(Frame->SetFramePointerEnd);
+        uint64_t PushEnd = GetOffset(Frame->PushFramePointerEnd);
+        uint64_t SetEnd = GetOffset(Frame->SetFramePointerEnd);
         if (!PushEnd || SetEnd <= PushEnd)
           report_fatal_error("invalid GoObj SEH frame instruction order");
+        // A maymorestack hook can push the frame setup past the one-byte
+        // UNWIND_CODE offset limit. Give the prefix its own leaf range and
+        // start the prologue at PUSH RBP (55), whose encoding is one byte.
+        uint32_t Prologue = 0;
+        if (Config.Go128ABI && SetEnd > UINT8_MAX)
+          Prologue = checkedUint32(PushEnd - 1, "SEH prologue start");
+        if (SetEnd - Prologue > UINT8_MAX)
+          report_fatal_error("GoObj SEH prologue exceeds the 255-byte limit");
         // UNWIND_INFO version 1, no handler, RBP with frame offset zero.
         // Restoring SP from RBP also discards the local frame allocation.
         // Codes are ordered backwards: UWOP_SET_FPREG, UWOP_PUSH_NONVOL(RBP).
         const char Data[] = {1,
-                             char(SetEnd),
+                             char(SetEnd - Prologue),
                              2,
                              5,
-                             char(SetEnd),
+                             char(SetEnd - Prologue),
                              3,
-                             char(PushEnd),
+                             char(PushEnd - Prologue),
                              0x50,
                              0,
                              0,
@@ -3047,7 +3054,7 @@ uint64_t GoObjObjectWriter::writeObject() {
             if (!Framed) {
               const char Leaf[] = {1, 0, 0, 0};
               Info = AddInfo(StringRef(Leaf, sizeof(Leaf)));
-            } else if (Begin) {
+            } else if (Begin != Prologue) {
               // A resumed framed range has no prologue of its own. Both
               // frame operations are already effective at its first byte.
               const char Body[] = {1, 0, 2, 5, 0, 3, 0, 0x50, 0, 0, 0, 0};
@@ -3059,6 +3066,11 @@ uint64_t GoObjObjectWriter::writeObject() {
                                   GoObj::R_PEIMAGEOFF, 0, Info);
             Begin = End;
           };
+          if (Prologue) {
+            Framed = false;
+            EndRange(Prologue);
+            Framed = true;
+          }
           for (const GoObjPCTabEntry &Entry : PCSPEntries) {
             if (Entry.PC < SetEnd || Entry.PC >= CodeSize ||
                 (Entry.Value != 0) == Framed)
@@ -3208,24 +3220,39 @@ uint64_t GoObjObjectWriter::writeObject() {
       continue;
     const MCSymbol *ArgInfo =
         Asm->getContext().getGoObjFunctionArgInfo(Symbol.Symbol);
-    if (!ArgInfo)
+    const MCSymbol *WrapInfo =
+        Asm->getContext().getGoObjFunctionWrapInfo(Symbol.Symbol);
+    if (!ArgInfo && !WrapInfo)
       continue;
-    auto Target = DefinedSymbolIndexes.find(ArgInfo);
-    if (Target == DefinedSymbolIndexes.end())
-      report_fatal_error("GoObj function arginfo is not a defined symbol");
-
-    unsigned FuncdataCount = llvm::count_if(
+    unsigned Count = llvm::count_if(
         Symbol.Auxiliaries, [](const GoObjSymbol::Auxiliary &Aux) {
           return Aux.Type == GoObj::AuxFuncdata;
         });
-    if (FuncdataCount > ArgInfoFuncdataIndex)
-      report_fatal_error("GoObj function already has an arginfo funcdata slot");
-    while (FuncdataCount++ < ArgInfoFuncdataIndex)
-      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, GoObjSymRef{});
-    Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Target->second);
-    auto ArgLiveInfo = ArgLiveInfoSymbols.find(Symbol.Symbol);
-    if (ArgLiveInfo != ArgLiveInfoSymbols.end())
-      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, ArgLiveInfo->second);
+    auto AddFuncdata = [&](unsigned Index, const MCSymbol *Data) {
+      auto Target = DefinedSymbolIndexes.find(Data);
+      if (Target == DefinedSymbolIndexes.end())
+        report_fatal_error("GoObj funcdata is not a defined symbol");
+      if (Count > Index)
+        report_fatal_error("duplicate GoObj funcdata slot");
+      while (Count < Index) {
+        Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, GoObjSymRef{});
+        ++Count;
+      }
+      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Target->second);
+      ++Count;
+    };
+    if (ArgInfo) {
+      AddFuncdata(ArgInfoFuncdataIndex, ArgInfo);
+      auto Live = ArgLiveInfoSymbols.find(Symbol.Symbol);
+      if (Live != ArgLiveInfoSymbols.end()) {
+        Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Live->second);
+        ++Count;
+      }
+    }
+    // Goroutine wrappers often have no arguments. Leave slots 5 and 6
+    // empty in that case, as FUNCDATA_WrapInfo is always slot 7.
+    if (WrapInfo)
+      AddFuncdata(7, WrapInfo);
   }
 
   std::vector<uint32_t> SymdefSymbols;
