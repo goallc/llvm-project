@@ -53,6 +53,7 @@ struct MCGoObjObjectWriterConfig {
   bool IsMain = false;
   bool IsShared = false;
   bool IsStd = false;
+  bool Go128ABI = false;
   bool IsUnlinkable = false;
 };
 

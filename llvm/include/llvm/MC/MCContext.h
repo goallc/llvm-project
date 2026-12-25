@@ -347,6 +347,12 @@ private:
   /// Go object traceback argument data keyed by function MC symbol.
   DenseMap<const MCSymbol *, const MCSymbol *> GoObjFunctionArgInfos;
 
+  /// ABI0 functions whose complete input frame is visible to C.
+  DenseSet<const MCSymbol *> GoObjCgoFrames;
+
+  /// Wrapped goroutine entry points for Go runtime tracing.
+  DenseMap<const MCSymbol *, const MCSymbol *> GoObjFunctionWrapInfos;
+
   /// Final-layout liveness of ABIInternal register argument homes.
   DenseMap<const MCSymbol *, GoObjArgLiveInfo> GoObjFunctionArgLiveInfos;
 
@@ -898,6 +904,20 @@ public:
   const MCSymbol *getGoObjFunctionArgInfo(const MCSymbol *Sym) const {
     auto It = GoObjFunctionArgInfos.find(Sym);
     return It == GoObjFunctionArgInfos.end() ? nullptr : It->second;
+  }
+
+  void markGoObjCgoFrame(const MCSymbol *Sym) { GoObjCgoFrames.insert(Sym); }
+  bool hasGoObjCgoFrame(const MCSymbol *Sym) const {
+    return GoObjCgoFrames.contains(Sym);
+  }
+
+  void setGoObjFunctionWrapInfo(const MCSymbol *Sym, const MCSymbol *WrapInfo) {
+    GoObjFunctionWrapInfos[Sym] = WrapInfo;
+  }
+
+  const MCSymbol *getGoObjFunctionWrapInfo(const MCSymbol *Sym) const {
+    auto It = GoObjFunctionWrapInfos.find(Sym);
+    return It == GoObjFunctionWrapInfos.end() ? nullptr : It->second;
   }
 
   void setGoObjFunctionArgLiveInfo(const MCSymbol *Sym,

@@ -20,6 +20,7 @@
 #include "X86RegisterInfo.h"
 #include "X86Subtarget.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/CodeGen/GoCallingConv.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -105,6 +106,41 @@ void X86InstrInfo::emitGoLoadG(MachineBasicBlock &MBB,
                               MachineBasicBlock::iterator Pos,
                               const DebugLoc &DL) const {
   if (MBB.getParent()->getTarget().getTargetTriple().isOSWindows()) {
+    if (auto Config = codegen::getGoObjConfig(); Config && Config->Go128ABI) {
+      // Go 1.28 uses static TLS. R12 is Go's scratch register. Keep EFLAGS
+      // intact and zero-extend the loader's 32-bit module index.
+      BuildMI(MBB, Pos, DL, get(X86::MOV32rm), X86::R14D)
+          .addReg(X86::RIP)
+          .addImm(1)
+          .addReg(X86::NoRegister)
+          .addExternalSymbol("_tls_index")
+          .addReg(X86::NoRegister);
+      BuildMI(MBB, Pos, DL, get(X86::MOV64rm), X86::R12)
+          .addReg(X86::NoRegister)
+          .addImm(1)
+          .addReg(X86::NoRegister)
+          .addImm(88)
+          .addReg(X86::GS);
+      BuildMI(MBB, Pos, DL, get(X86::MOV64rm), X86::R14)
+          .addReg(X86::R12, RegState::Kill)
+          .addImm(8)
+          .addReg(X86::R14, RegState::Kill)
+          .addImm(0)
+          .addReg(X86::NoRegister);
+      BuildMI(MBB, Pos, DL, get(X86::MOV64rm), X86::R12)
+          .addReg(X86::RIP)
+          .addImm(1)
+          .addReg(X86::NoRegister)
+          .addExternalSymbol("runtime.tls_g")
+          .addReg(X86::NoRegister);
+      BuildMI(MBB, Pos, DL, get(X86::MOV64rm), X86::R14)
+          .addReg(X86::R14, RegState::Kill)
+          .addImm(1)
+          .addReg(X86::R12, RegState::Kill)
+          .addImm(0)
+          .addReg(X86::NoRegister);
+      return;
+    }
     // runtime.tls_g contains the offset of the TLS slot in the TEB. The slot
     // points to Go's TLS block, whose first word holds g (see
     // runtime/go_tls.h).

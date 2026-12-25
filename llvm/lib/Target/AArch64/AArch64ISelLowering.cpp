@@ -9315,6 +9315,10 @@ static AArch64GoFormalArgInfo prepareAArch64GoFormalArguments(
       // its Go ABI home retains the original piece's size and offset.
       unsigned Size = static_cast<unsigned>(
           std::max<uint64_t>(1, In.ArgVT.getStoreSize().getKnownMinValue()));
+      // A fixed vector wider than a Q register is split by legalization.
+      // ArgVT describes the whole vector, VT describes this register.
+      if (In.ArgVT.isFixedLengthVector())
+        Size = In.VT.getStoreSize().getFixedValue();
       Home.addRegisterPiece(PReg, In.PartOffset, Size,
                             isAArch64GoFloatPiece(In.OrigTy));
     }
@@ -9326,7 +9330,25 @@ static AArch64GoFormalArgInfo prepareAArch64GoFormalArguments(
           goabi::getGoObjArgInfo(F)) {
     for (auto [SlotIndex, Slot] : llvm::enumerate(ArgInfo->TracebackSlots)) {
       unsigned Matches = 0;
-      for (AArch64FunctionInfo::GoArgHome &Home : FuncInfo->getGoArgHomes())
+      for (AArch64FunctionInfo::GoArgHome &Home : FuncInfo->getGoArgHomes()) {
+        // Traceback describes a SIMD argument as one logical slot. Match
+        // the entire contiguous sequence of legalized register pieces and
+        // keep a single liveness bit: a partial spill cannot make it live.
+        if (Home.RegisterPieces.size() > 1 &&
+            isa<FixedVectorType>(F.getArg(Home.ArgNo)->getType())) {
+          uint64_t Size = 0;
+          for (const auto &Piece : Home.RegisterPieces) {
+            if (Piece.Offset != Size)
+              report_fatal_error("noncontiguous AArch64 Go vector home");
+            Size += Piece.Size;
+          }
+          if (Home.LogicalOffset == Slot.first && Size == Slot.second) {
+            MFI.addGoObjArgLiveSlot(Home.FrameIndex, 0, Slot.second,
+                                    uint16_t(1) << SlotIndex);
+            ++Matches;
+          }
+          continue;
+        }
         for (const AArch64FunctionInfo::GoArgHome::RegisterPiece &Piece :
              Home.RegisterPieces)
           if (Home.LogicalOffset + Piece.Offset == Slot.first &&
@@ -9335,6 +9357,7 @@ static AArch64GoFormalArgInfo prepareAArch64GoFormalArguments(
                                     uint16_t(1) << SlotIndex);
             ++Matches;
           }
+      }
       if (Matches != 1)
         report_fatal_error(
             "Go traceback slot does not match one AArch64 register home");

@@ -252,6 +252,7 @@ CodeGenTargetMachineImpl::createMCStreamer(raw_pwrite_stream &Out,
         Config.IsMain = IRConfig->IsMain;
         Config.IsShared = IRConfig->IsShared;
         Config.IsStd = IRConfig->IsStd;
+        Config.Go128ABI = IRConfig->Go128ABI;
       } else {
         Config.PackagePath = GoObjPackagePath;
         if (!GoObjVersion.empty())

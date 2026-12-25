@@ -21,3 +21,14 @@ define goabiinternal void @trace.arg(ptr %p) !goobj.func.arginfo !0 {
 ; CHECK-COUNT-3: type=funcdata
 ; CHECK: type=funcdata target=trace.arg.arginfo data=0008ff
 ; CHECK: type=funcdata {{.*}}data=0000
+
+; A zero-argument wrapper has neither arginfo nor arglive.
+@entry.wrapinfo = weak constant i32 42, section ".rodata", align 4
+define goabiinternal void @wrapper() !goobj.func.wrapinfo !1 {
+  ret void
+}
+!1 = !{ptr @entry.wrapinfo}
+
+; CHECK: aux 1.{{[0-9]+}}: type=funcinfo
+; CHECK-COUNT-7: type=funcdata
+; CHECK-NEXT: {{.*}}type=funcdata target=entry.wrapinfo data=2a000000

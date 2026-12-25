@@ -1050,6 +1050,13 @@ makeStatepointStackMaps(const MCAssembler &Asm, const GoObjSymbol &Function,
       report_fatal_error(
           "GoObj statepoint pointer size changes within a function");
     GoObjStackMapPair Pair = BuildPair(Entry);
+    // cgo passes the address of the entire ABI0 argument block. Individual
+    // SSA values may be dead or live in separate spills, but a stack copy
+    // must also relocate every incoming pointer in the original block.
+    // The entry map describes inputs only, never uninitialized results.
+    if (Asm.getContext().hasGoObjCgoFrame(Function.Symbol))
+      for (unsigned I = 0; I != Pair.Args.size(); ++I)
+        Pair.Args[I] |= Pairs.front().Args[I];
     auto It = llvm::find(Pairs, Pair);
     uint32_t MapIndex;
     if (It == Pairs.end()) {
@@ -2081,6 +2088,13 @@ uint64_t GoObjObjectWriter::writeObject() {
   };
   std::vector<PendingFuncInfoPatch> PendingFuncInfoPatches;
   DenseMap<const MCSymbol *, uint32_t> DwarfAbstractSymbols;
+  struct AbstractVariable {
+    uint32_t Offset;
+    bool IsParameter;
+  };
+  DenseMap<uint32_t, SmallVector<AbstractVariable, 4>> AbstractVariables;
+  // Go 1.28 inserted DW_ABRV_LINKER_TRAMPOLINE before DW_ABRV_PUTVAR_START.
+  const unsigned PutVarStart = Config.Go128ABI ? 34 : 33;
   unsigned DwarfVersion = Asm->getContext().getGoObjDwarfVersion();
   if (DwarfVersion != 0 && DwarfVersion != 4 && DwarfVersion != 5)
     report_fatal_error("unsupported GoObj DWARF version");
@@ -2183,12 +2197,16 @@ uint64_t GoObjObjectWriter::writeObject() {
         // parameters are not declarations in the source inline function.
         if (StringRef(Var.Name).starts_with("~") || Var.Name == "_")
           continue;
+        if (Config.Go128ABI)
+          AbstractVariables[CarrierIndex].push_back(
+              {checkedUint32(Carrier.Data.size(), "abstract variable offset"),
+               Var.ArgNo != 0});
         if (Var.ArgNo != 0) {
-          appendUvarint(Carrier.Data, 34); // Abstract formal parameter.
+          appendUvarint(Carrier.Data, PutVarStart + 1); // Abstract formal parameter.
           appendCString(Carrier.Data, Var.Name);
           Carrier.Data.push_back(Var.IsReturn ? 1 : 0);
         } else {
-          appendUvarint(Carrier.Data, 33); // Abstract local variable.
+          appendUvarint(Carrier.Data, PutVarStart); // Abstract local variable.
           appendCString(Carrier.Data, Var.Name);
           appendUvarint(Carrier.Data, Var.DeclLine);
         }
@@ -2720,7 +2738,8 @@ uint64_t GoObjObjectWriter::writeObject() {
           // block1 (empty for unavailable variables).
           bool HasLocation = LocationOffsets[VarIndex].has_value();
           appendUvarint(InfoCarrier.Data,
-                        (Var.ArgNo != 0 ? 46 : 40) - unsigned(HasLocation));
+                        PutVarStart + (Var.ArgNo != 0 ? 13 : 7) -
+                            unsigned(HasLocation));
           appendCString(InfoCarrier.Data, Var.Name);
           if (Var.ArgNo != 0)
             InfoCarrier.Data.push_back(Var.IsReturn ? 1 : 0);
@@ -2795,6 +2814,19 @@ uint64_t GoObjObjectWriter::writeObject() {
             appendUvarint(
                 InfoCarrier.Data,
                 static_cast<uint32_t>(LineInfo.InlineTree[Node].Line));
+          // Optimized-away declarations still belong to each concrete
+          // instance. An empty location block denotes an unavailable value.
+          auto Vars = AbstractVariables.find(AbstractSymbols[Node]);
+          if (Vars != AbstractVariables.end()) {
+            for (const AbstractVariable &Var : Vars->second) {
+              appendUvarint(InfoCarrier.Data,
+                            PutVarStart + (Var.IsParameter ? 9 : 3));
+              appendDwarfRelocation(InfoCarrier.Data, InfoCarrier.Relocations,
+                                    4, GoObj::R_DWARFSECREF, Var.Offset,
+                                    AbstractSymbols[Node]);
+              InfoCarrier.Data.push_back(0);
+            }
+          }
           for (uint32_t Child = 0,
                         End = checkedUint32(LineInfo.InlineTree.size(),
                                             "GoObj inline tree size");
@@ -2960,32 +2992,39 @@ uint64_t GoObjObjectWriter::writeObject() {
 
       if (const auto *Frame =
               Asm->getContext().getGoObjSEHFrame(Symbols[I].Symbol)) {
-        auto GetOffset = [&](const MCSymbol *Label) -> uint8_t {
+        auto GetOffset = [&](const MCSymbol *Label) -> uint64_t {
           if (!Label->isInSection() ||
               &Label->getSection() != Symbols[I].Section)
             report_fatal_error(
                 "GoObj SEH label is outside its function section");
           uint64_t Offset = Asm->getSymbolOffset(*Label);
           if (Offset < Symbols[I].SectionBegin ||
-              Offset > Symbols[I].SectionEnd ||
-              Offset - Symbols[I].SectionBegin > UINT8_MAX)
-            report_fatal_error("GoObj SEH prologue exceeds the 255-byte limit");
+              Offset > Symbols[I].SectionEnd)
+            report_fatal_error("GoObj SEH label outside function");
           return Offset - Symbols[I].SectionBegin;
         };
-        uint8_t PushEnd = GetOffset(Frame->PushFramePointerEnd);
-        uint8_t SetEnd = GetOffset(Frame->SetFramePointerEnd);
+        uint64_t PushEnd = GetOffset(Frame->PushFramePointerEnd);
+        uint64_t SetEnd = GetOffset(Frame->SetFramePointerEnd);
         if (!PushEnd || SetEnd <= PushEnd)
           report_fatal_error("invalid GoObj SEH frame instruction order");
+        // A maymorestack hook can push the frame setup past the one-byte
+        // UNWIND_CODE offset limit. Give the prefix its own leaf range and
+        // start the prologue at PUSH RBP (55), whose encoding is one byte.
+        uint32_t Prologue = 0;
+        if (Config.Go128ABI && SetEnd > UINT8_MAX)
+          Prologue = checkedUint32(PushEnd - 1, "SEH prologue start");
+        if (SetEnd - Prologue > UINT8_MAX)
+          report_fatal_error("GoObj SEH prologue exceeds the 255-byte limit");
         // UNWIND_INFO version 1, no handler, RBP with frame offset zero.
         // Restoring SP from RBP also discards the local frame allocation.
         // Codes are ordered backwards: UWOP_SET_FPREG, UWOP_PUSH_NONVOL(RBP).
         const char Data[] = {1,
-                             char(SetEnd),
+                             char(SetEnd - Prologue),
                              2,
                              5,
-                             char(SetEnd),
+                             char(SetEnd - Prologue),
                              3,
-                             char(PushEnd),
+                             char(PushEnd - Prologue),
                              0x50,
                              0,
                              0,
@@ -2999,6 +3038,59 @@ uint64_t GoObjObjectWriter::writeObject() {
         // packages.
         Symbols[UnwindSym].Name =
             "go:sehuw." + toHex(StringRef(Data, sizeof(Data)));
+        if (Config.Go128ABI) {
+          // Go 1.28 attaches function-relative .pdata, with an image-relative
+          // relocation to the shared .xdata record.
+          GoObjDwarfCarrierData PData;
+          // The morestack slow path may be placed after the epilogue.
+          // At entry stack depth RBP still belongs to the caller. Use the
+          // final CFG-derived PCSP transitions, including cold blocks laid
+          // out between framed blocks, rather than guessing from call names.
+          auto AddInfo = [&](StringRef Bytes) {
+            uint32_t Index = getOrAddHashedAuxCarrierSymbol(
+                Symbols, AuxCarrierIndexes, 'S', Bytes);
+            Symbols[Index].Type = GoObj::SSEHUNWINDINFO;
+            Symbols[Index].Align = 4;
+            Symbols[Index].Name = "go:sehuw." + toHex(Bytes);
+            return Index;
+          };
+          uint32_t Begin = 0;
+          bool Framed = true;
+          auto EndRange = [&](uint32_t End) {
+            uint32_t Info = UnwindSym;
+            if (!Framed) {
+              const char Leaf[] = {1, 0, 0, 0};
+              Info = AddInfo(StringRef(Leaf, sizeof(Leaf)));
+            } else if (Begin != Prologue) {
+              // A resumed framed range has no prologue of its own. Both
+              // frame operations are already effective at its first byte.
+              const char Body[] = {1, 0, 2, 5, 0, 3, 0, 0x50, 0, 0, 0, 0};
+              Info = AddInfo(StringRef(Body, sizeof(Body)));
+            }
+            appendUint32LE(PData.Data, Begin);
+            appendUint32LE(PData.Data, End);
+            appendDwarfRelocation(PData.Data, PData.Relocations, 4,
+                                  GoObj::R_PEIMAGEOFF, 0, Info);
+            Begin = End;
+          };
+          if (Prologue) {
+            Framed = false;
+            EndRange(Prologue);
+            Framed = true;
+          }
+          for (const GoObjPCTabEntry &Entry : PCSPEntries) {
+            if (Entry.PC < SetEnd || Entry.PC >= CodeSize ||
+                (Entry.Value != 0) == Framed)
+              continue;
+            EndRange(checkedUint32(Entry.PC, "SEH range boundary"));
+            Framed = Entry.Value != 0;
+          }
+          EndRange(checkedUint32(CodeSize, "SEH range end"));
+          UnwindSym = addDwarfCarrierSymbol(
+              Symbols, "go:sehpdata." + Symbols[I].Name,
+              GoObj::SSEHUNWINDINFO, GoObj::SymFlagLocal, std::move(PData));
+          Symbols[UnwindSym].Align = 4;
+        }
         Symbols[I].Auxiliaries.push_back({GoObj::AuxSehUnwindInfo, UnwindSym});
       }
 
@@ -3135,24 +3227,39 @@ uint64_t GoObjObjectWriter::writeObject() {
       continue;
     const MCSymbol *ArgInfo =
         Asm->getContext().getGoObjFunctionArgInfo(Symbol.Symbol);
-    if (!ArgInfo)
+    const MCSymbol *WrapInfo =
+        Asm->getContext().getGoObjFunctionWrapInfo(Symbol.Symbol);
+    if (!ArgInfo && !WrapInfo)
       continue;
-    auto Target = DefinedSymbolIndexes.find(ArgInfo);
-    if (Target == DefinedSymbolIndexes.end())
-      report_fatal_error("GoObj function arginfo is not a defined symbol");
-
-    unsigned FuncdataCount = llvm::count_if(
+    unsigned Count = llvm::count_if(
         Symbol.Auxiliaries, [](const GoObjSymbol::Auxiliary &Aux) {
           return Aux.Type == GoObj::AuxFuncdata;
         });
-    if (FuncdataCount > ArgInfoFuncdataIndex)
-      report_fatal_error("GoObj function already has an arginfo funcdata slot");
-    while (FuncdataCount++ < ArgInfoFuncdataIndex)
-      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, GoObjSymRef{});
-    Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Target->second);
-    auto ArgLiveInfo = ArgLiveInfoSymbols.find(Symbol.Symbol);
-    if (ArgLiveInfo != ArgLiveInfoSymbols.end())
-      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, ArgLiveInfo->second);
+    auto AddFuncdata = [&](unsigned Index, const MCSymbol *Data) {
+      auto Target = DefinedSymbolIndexes.find(Data);
+      if (Target == DefinedSymbolIndexes.end())
+        report_fatal_error("GoObj funcdata is not a defined symbol");
+      if (Count > Index)
+        report_fatal_error("duplicate GoObj funcdata slot");
+      while (Count < Index) {
+        Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, GoObjSymRef{});
+        ++Count;
+      }
+      Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Target->second);
+      ++Count;
+    };
+    if (ArgInfo) {
+      AddFuncdata(ArgInfoFuncdataIndex, ArgInfo);
+      auto Live = ArgLiveInfoSymbols.find(Symbol.Symbol);
+      if (Live != ArgLiveInfoSymbols.end()) {
+        Symbol.Auxiliaries.emplace_back(GoObj::AuxFuncdata, Live->second);
+        ++Count;
+      }
+    }
+    // Goroutine wrappers often have no arguments. Leave slots 5 and 6
+    // empty in that case, as FUNCDATA_WrapInfo is always slot 7.
+    if (WrapInfo)
+      AddFuncdata(7, WrapInfo);
   }
 
   std::vector<uint32_t> SymdefSymbols;
